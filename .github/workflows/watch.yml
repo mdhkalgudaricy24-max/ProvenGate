@@ -1,0 +1,44 @@
+name: watch
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+permissions:
+  id-token: write
+  contents: read
+concurrency: azure
+env:
+  VAULT: ${{ vars.VAULT }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - run: pip install azure-identity azure-keyvault-keys
+      - name: Get trusted version
+        run: |
+          for f in app.zip app.sig; do
+            az storage blob download --auth-mode login --account-name ${{ vars.STORAGE }} \
+              -c trusted -n $f -f $f
+          done
+          python gate.py verify app.zip app.sig
+      - name: Compare and roll back
+        run: |
+          HOST=$(az functionapp show -g ${{ vars.RG }} -n ${{ vars.APP }} \
+            --query "properties.defaultHostName || defaultHostName" -o tsv)
+          WANT=$(unzip -p app.zip function_app.py | sha256sum | cut -d' ' -f1)
+          LIVE=$(curl -sf --retry 5 --retry-all-errors "https://$HOST/api/hello" | jq -r .hash)
+          if [ "$WANT" = "$LIVE" ]; then
+            echo "OK: live code is trusted" | tee -a $GITHUB_STEP_SUMMARY
+          else
+            echo "TAMPERING DETECTED: rolling back" | tee -a $GITHUB_STEP_SUMMARY
+            az functionapp deployment source config-zip --build-remote true \
+              -g ${{ vars.RG }} -n ${{ vars.APP }} --src app.zip
+            exit 1
+          fi

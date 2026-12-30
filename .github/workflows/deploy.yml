@@ -1,0 +1,83 @@
+name: deploy
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tamper:
+        description: "Attack demo: change the package after signing"
+        type: boolean
+        default: false
+permissions:
+  id-token: write
+  contents: read
+concurrency: azure
+env:
+  VAULT: ${{ vars.VAULT }}
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan libraries
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: app
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+      - name: Make SBOM
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: app
+          format: cyclonedx
+          output: sbom.json
+          skip-setup-trivy: true
+      - run: cd app && zip -r ../app.zip .
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - run: pip install azure-identity azure-keyvault-keys
+      - run: python gate.py sign app.zip app.sig
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: |
+            app.zip
+            app.sig
+            sbom.json
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: package
+      - name: Simulate attacker
+        if: inputs.tamper
+        run: echo hacked > evil.txt && zip app.zip evil.txt
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - run: pip install azure-identity azure-keyvault-keys
+      - name: Gate
+        run: python gate.py verify app.zip app.sig
+      - name: Deploy
+        run: >
+          az functionapp deployment source config-zip --build-remote true
+          -g ${{ vars.RG }} -n ${{ vars.APP }} --src app.zip
+      - name: Save as trusted version
+        run: |
+          for f in app.zip app.sig; do
+            az storage blob upload --auth-mode login --account-name ${{ vars.STORAGE }} \
+              -c trusted -n $f -f $f --overwrite
+          done
