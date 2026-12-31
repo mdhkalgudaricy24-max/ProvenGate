@@ -56,7 +56,7 @@ jobs:
         run: |
           set -euo pipefail
           HOST=$(az functionapp show -g ${{ vars.RG }} -n ${{ vars.APP }} \
-            --query defaultHostName -o tsv)
+            --query properties.defaultHostName -o tsv)
 
           az functionapp deployment source config-zip --build-remote true \
             -g ${{ vars.RG }} -n ${{ vars.APP }} --src tampered.zip
@@ -83,7 +83,7 @@ jobs:
           set -euo pipefail
 
           HOST=$(az functionapp show -g ${{ vars.RG }} -n ${{ vars.APP }} \
-            --query defaultHostName -o tsv)
+            --query properties.defaultHostName -o tsv)
 
           echo "Checking live code against trusted package..."
 

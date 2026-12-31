@@ -43,7 +43,7 @@ jobs:
           set -euo pipefail
 
           HOST=$(az functionapp show -g ${{ vars.RG }} -n ${{ vars.APP }} \
-            --query defaultHostName -o tsv)
+            --query properties.defaultHostName -o tsv)
 
           WANT=$(unzip -p app.zip function_app.py | sha256sum | cut -d' ' -f1)
 
