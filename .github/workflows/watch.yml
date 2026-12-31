@@ -1,4 +1,4 @@
-﻿name: watch
+name: watch
 on:
   schedule:
     - cron: "*/5 * * * *"
@@ -7,6 +7,9 @@ on:
 permissions:
   id-token: write
   contents: read
+
+env:
+  VAULT: ${{ vars.VAULT }}
 
 concurrency: azure
 
