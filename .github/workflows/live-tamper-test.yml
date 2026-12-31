@@ -1,0 +1,26 @@
+﻿name: live-tamper-test
+on:
+  workflow_dispatch:
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  tamper:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Download trusted package
+        run: az storage blob download --auth-mode login --account-name ${{ vars.STORAGE }} -c trusted -n app.zip -f app.zip
+      - name: Modify application for test
+        run: |
+          mkdir tampered
+          unzip app.zip -d tampered
+          python -c "from pathlib import Path; p=Path('tampered/function_app.py'); s=p.read_text(); assert 'Hello, trusted code' in s; p.write_text(s.replace('Hello, trusted code', 'Hello, TAMPERED code'))"
+          cd tampered && zip -r ../tampered.zip .
+      - name: Deploy temporary tampered version
+        run: az functionapp deployment source config-zip --build-remote true -g ${{ vars.RG }} -n ${{ vars.APP }} --src tampered.zip
