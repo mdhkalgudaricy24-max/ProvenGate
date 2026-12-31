@@ -1,44 +1,76 @@
-name: watch
+﻿name: watch
 on:
   schedule:
     - cron: "*/5 * * * *"
   workflow_dispatch:
+
 permissions:
   id-token: write
   contents: read
+
 concurrency: azure
-env:
-  VAULT: ${{ vars.VAULT }}
 
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+
       - uses: azure/login@v2
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-      - run: pip install azure-identity azure-keyvault-keys
+
+      - name: Install verification dependencies
+        run: pip install azure-identity azure-keyvault-keys
+
       - name: Get trusted version
         run: |
           for f in app.zip app.sig; do
             az storage blob download --auth-mode login --account-name ${{ vars.STORAGE }} \
-              -c trusted -n $f -f $f
+              -c trusted -n "$f" -f "$f"
           done
           python gate.py verify app.zip app.sig
-      - name: Compare and roll back
+
+      - name: Compare and recover
+        shell: bash
         run: |
+          set -euo pipefail
+
           HOST=$(az functionapp show -g ${{ vars.RG }} -n ${{ vars.APP }} \
-            --query "properties.defaultHostName || defaultHostName" -o tsv)
+            --query defaultHostName -o tsv)
+
           WANT=$(unzip -p app.zip function_app.py | sha256sum | cut -d' ' -f1)
-          LIVE=$(curl -sf --retry 5 --retry-all-errors "https://$HOST/api/hello" | jq -r .hash)
+
+          get_live_hash() {
+            curl -fsS --connect-timeout 5 --max-time 15 \
+              "https://$HOST/api/hello" | jq -r '.hash // empty' || true
+          }
+
+          LIVE=$(get_live_hash)
+
           if [ "$WANT" = "$LIVE" ]; then
-            echo "OK: live code is trusted" | tee -a $GITHUB_STEP_SUMMARY
-          else
-            echo "TAMPERING DETECTED: rolling back" | tee -a $GITHUB_STEP_SUMMARY
-            az functionapp deployment source config-zip --build-remote true \
-              -g ${{ vars.RG }} -n ${{ vars.APP }} --src app.zip
-            exit 1
+            echo "OK: live code matches trusted version." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
+
+          echo "WARNING: TAMPERING OR INTEGRITY MISMATCH DETECTED." | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Deploying trusted package..." | tee -a "$GITHUB_STEP_SUMMARY"
+
+          az functionapp deployment source config-zip --build-remote true \
+            -g ${{ vars.RG }} -n ${{ vars.APP }} --src app.zip
+
+          for attempt in {1..12}; do
+            LIVE=$(get_live_hash)
+            if [ "$WANT" = "$LIVE" ]; then
+              echo "RECOVERY VERIFIED: trusted code is running again." | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "Waiting for recovery verification: attempt $attempt/12"
+            sleep 10
+          done
+
+          echo "ERROR: Trusted recovery could not be verified." | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 1
